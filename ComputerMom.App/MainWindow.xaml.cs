@@ -1,7 +1,9 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Interop;
 using ComputerMom.Core;
 using Microsoft.Win32;
 
@@ -9,6 +11,11 @@ namespace ComputerMom.App;
 
 public partial class MainWindow : Window
 {
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    private sealed record FolderEntry(string Name, string Path, bool IsDirectory);
+
     private const string StartupRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private readonly LocalStateStore _store;
     private readonly FileOrganizer _organizer;
@@ -40,10 +47,18 @@ public partial class MainWindow : Window
         Closing += (_, _) => _watcher.Dispose();
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var darkMode = 1;
+        DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int));
+    }
+
     private void BuildShell()
     {
-        var shell = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
-        var header = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+        var shell = new DockPanel { Margin = new Thickness(16, 12, 16, 12) };
+        var header = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -51,16 +66,8 @@ public partial class MainWindow : Window
         brand.Children.Add(new TextBlock
         {
             Text = "Computer Mom",
-            FontSize = 22,
+            FontSize = 18,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Brush("#F2F3F6")
-        });
-        brand.Children.Add(new TextBlock
-        {
-            Text = "A calmer way to organize incoming files",
-            FontSize = 13,
-            Foreground = Brush("#9DA3AF"),
-            Margin = new Thickness(0, 4, 0, 0)
         });
         header.Children.Add(brand);
 
@@ -90,95 +97,18 @@ public partial class MainWindow : Window
         if (_shellContent is null)
             return;
         var body = new StackPanel();
-        body.Children.Add(Heading("File rules"));
-        body.Children.Add(Paragraph("Only new files are considered. Nothing moves until you start watching."));
-
-        var scopePanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-        var scopeBrowseButton = MakeButton("Browse…", false);
-        var everywhereRadio = new RadioButton
-        {
-            Content = "Watch new files everywhere",
-            GroupName = "WatchScope",
-            IsChecked = _settings.WatchScope == WatchScope.Everywhere,
-            Foreground = Brush("#ECEEF3"),
-            Margin = new Thickness(0, 3, 0, 3)
-        };
-        everywhereRadio.Checked += (_, _) =>
-        {
-            scopeBrowseButton.IsEnabled = false;
-            SetWatchScope(WatchScope.Everywhere);
-        };
-        scopePanel.Children.Add(everywhereRadio);
-
-        var somewhereRow = new Grid { Margin = new Thickness(0, 2, 0, 0) };
-        somewhereRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        somewhereRow.ColumnDefinitions.Add(new ColumnDefinition());
-        somewhereRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var somewhereRadio = new RadioButton
-        {
-            Content = "Sort somewhere",
-            GroupName = "WatchScope",
-            IsChecked = _settings.WatchScope == WatchScope.SortSomewhere,
-            Foreground = Brush("#ECEEF3"),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        somewhereRadio.Checked += (_, _) =>
-        {
-            scopeBrowseButton.IsEnabled = true;
-            SetWatchScope(WatchScope.SortSomewhere);
-        };
-        somewhereRow.Children.Add(somewhereRadio);
-        var scopePath = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(_settings.SortFolder) ? "Choose a folder…" : _settings.SortFolder,
-            Foreground = Brush("#9DA3AF"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 10, 0)
-        };
-        Grid.SetColumn(scopePath, 1);
-        somewhereRow.Children.Add(scopePath);
-        scopeBrowseButton.IsEnabled = _settings.WatchScope == WatchScope.SortSomewhere;
-        scopeBrowseButton.Click += (_, _) =>
-        {
-            var dialog = new OpenFolderDialog
-            {
-                Title = "Choose a folder to sort",
-                Multiselect = false,
-                InitialDirectory = Directory.Exists(_settings.SortFolder)
-                    ? _settings.SortFolder
-                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            };
-            if (dialog.ShowDialog(this) == true)
-            {
-                var folderChanged = !string.Equals(
-                    _settings.SortFolder,
-                    dialog.FolderName,
-                    StringComparison.OrdinalIgnoreCase);
-                _settings.SortFolder = dialog.FolderName;
-                scopePath.Text = dialog.FolderName;
-                somewhereRadio.IsChecked = true;
-                if (folderChanged)
-                    StopWatcherForConfigurationChange();
-                SaveSettings();
-            }
-        };
-        Grid.SetColumn(scopeBrowseButton, 2);
-        somewhereRow.Children.Add(scopeBrowseButton);
-        scopePanel.Children.Add(somewhereRow);
-        scopePanel.Children.Add(Paragraph("Existing files are never scanned. Windows and application folders are protected."));
-        body.Children.Add(scopePanel);
 
         var actionBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 16, 0, 20)
+            Margin = new Thickness(0, 0, 0, 10)
         };
-        var watchButton = MakeButton(_watcher.IsWatching ? "Stop Watching" : "Start Watching", true);
+        var watchButton = MakeButton(_watcher.IsWatching ? "Stop Watching" : "Start Watching");
         _watchButton = watchButton;
+        ApplyWatchButtonStyle();
         watchButton.Click += (_, _) => ToggleWatching(watchButton);
         var undoButton = MakeButton("Undo Last Action", false);
-        undoButton.Margin = new Thickness(10, 0, 0, 0);
+        undoButton.Margin = new Thickness(6, 0, 0, 0);
         undoButton.Click += async (_, _) => await UndoLastAsync(undoButton);
         actionBar.Children.Add(watchButton);
         actionBar.Children.Add(undoButton);
@@ -192,7 +122,7 @@ public partial class MainWindow : Window
 
         var addButton = MakeButton("+  Add rule", false);
         addButton.HorizontalAlignment = HorizontalAlignment.Left;
-        addButton.Margin = new Thickness(0, 14, 0, 0);
+        addButton.Margin = new Thickness(0, 6, 0, 0);
         addButton.Click += (_, _) =>
         {
             var rule = new FileRule();
@@ -205,18 +135,18 @@ public partial class MainWindow : Window
         _statusText = new TextBlock
         {
             Text = CurrentWatchStatus(),
-            Foreground = Brush("#AAB1BD"),
+            Foreground = ThemeBrush("Muted"),
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 16, 0, 0)
+            Margin = new Thickness(0, 8, 0, 0)
         };
         body.Children.Add(_statusText);
 
         body.Children.Add(new TextBlock
         {
             Text = "Recent activity",
-            FontSize = 17,
+            FontSize = 13,
             FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 28, 0, 10)
+            Margin = new Thickness(0, 12, 0, 6)
         });
         _historyPanel = new StackPanel();
         body.Children.Add(_historyPanel);
@@ -235,16 +165,17 @@ public partial class MainWindow : Window
         if (_shellContent is null)
             return;
         var body = new StackPanel { MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
-        body.Children.Add(Heading("Settings"));
-        body.Children.Add(Paragraph("Computer Mom runs only when you open it. Watching never starts automatically."));
-
+        body.Children.Add(new TextBlock
+        {
+            Text = "Launch on Windows Startup",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 4, 0, 8)
+        });
         var startupToggle = new CheckBox
         {
-            Content = "Launch on Windows Startup",
+            Content = "Open Computer Mom when I sign in",
             IsChecked = _settings.LaunchOnStartup,
-            Foreground = Brush("#ECEEF3"),
-            FontSize = 14,
-            Margin = new Thickness(0, 24, 0, 0)
+            Margin = new Thickness(0, 0, 0, 0)
         };
         startupToggle.Checked += (_, _) => UpdateStartupSetting(true);
         startupToggle.Unchecked += (_, _) => UpdateStartupSetting(false);
@@ -263,9 +194,9 @@ public partial class MainWindow : Window
             var label = new TextBlock
             {
                 Text = labels[index],
-                FontSize = 11,
+                FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Brush("#9299A5"),
+                Foreground = ThemeBrush("Muted"),
                 Margin = new Thickness(8, 0, 8, 8)
             };
             Grid.SetColumn(label, index);
@@ -312,32 +243,26 @@ public partial class MainWindow : Window
             rule.DestinationFolder = destination.Text.Trim();
             SaveRules();
         };
+        destination.Height = 32;
         Grid.SetColumn(destination, 1);
         grid.Children.Add(destination);
 
-        var destinationBrowseButton = MakeButton("Browse…", false);
+        var destinationBrowseButton = MakeButton("Browse…");
         destinationBrowseButton.Margin = new Thickness(6, 0, 6, 0);
         destinationBrowseButton.Click += (_, _) =>
         {
-            var dialog = new OpenFolderDialog
+            var selectedFolder = BrowseForFolder(rule.DestinationFolder, "Choose the destination folder");
+            if (selectedFolder is not null)
             {
-                Title = "Choose the destination folder",
-                Multiselect = false,
-                InitialDirectory = Directory.Exists(rule.DestinationFolder)
-                    ? rule.DestinationFolder
-                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            };
-            if (dialog.ShowDialog(this) == true)
-            {
-                destination.Text = dialog.FolderName;
-                rule.DestinationFolder = dialog.FolderName;
+                destination.Text = selectedFolder;
+                rule.DestinationFolder = selectedFolder;
                 SaveRules();
             }
         };
         Grid.SetColumn(destinationBrowseButton, 2);
         grid.Children.Add(destinationBrowseButton);
 
-        var menuButton = MakeButton("⋯", false);
+        var menuButton = MakeButton("⋯");
         menuButton.FontSize = 20;
         menuButton.Padding = new Thickness(8, 0, 8, 0);
         menuButton.ToolTip = "If file exists, do";
@@ -366,7 +291,7 @@ public partial class MainWindow : Window
         Grid.SetColumn(menuButton, 3);
         grid.Children.Add(menuButton);
 
-        var deleteButton = MakeButton("×", false);
+        var deleteButton = MakeButton("×");
         deleteButton.FontSize = 18;
         deleteButton.ToolTip = "Delete rule";
         deleteButton.Click += (_, _) =>
@@ -382,7 +307,8 @@ public partial class MainWindow : Window
 
     private static Grid MakeRuleGrid() => new()
     {
-        Margin = new Thickness(0, 0, 0, 8),
+        Height = 32,
+        Margin = new Thickness(0, 0, 0, 6),
         VerticalAlignment = VerticalAlignment.Center
     };
 
@@ -408,6 +334,7 @@ public partial class MainWindow : Window
         {
             _watcher.Stop();
             button.Content = "Start Watching";
+            ApplyWatchButtonStyle();
             SetStatus("Watching is stopped.");
             return;
         }
@@ -421,6 +348,7 @@ public partial class MainWindow : Window
             else
                 _watcher.StartSomewhere(_settings.SortFolder);
             button.Content = "Stop Watching";
+            ApplyWatchButtonStyle();
             SetStatus(CurrentWatchStatus());
         }
         catch (Exception exception)
@@ -591,13 +519,13 @@ public partial class MainWindow : Window
             {
                 Text = action.Status,
                 Width = 100,
-                Foreground = action.Status == "Failed" ? Brush("#F08C85") : Brush("#AAB1BD")
+                Foreground = action.Status == "Failed" ? ThemeBrush("RedHover") : ThemeBrush("Muted")
             });
             line.Children.Add(new TextBlock
             {
                 Text = $"{Path.GetFileName(action.SourcePath)}  →  {action.DestinationPath}",
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = Brush("#D5D8DF")
+                Foreground = ThemeBrush("Text")
             });
             _historyPanel.Children.Add(line);
             if (!string.IsNullOrWhiteSpace(action.Error))
@@ -629,50 +557,156 @@ public partial class MainWindow : Window
         if (_statusText is null)
             return;
         _statusText.Text = message;
-        _statusText.Foreground = isError ? Brush("#F08C85") : Brush("#AAB1BD");
+        _statusText.Foreground = isError ? ThemeBrush("RedHover") : ThemeBrush("Muted");
     }
 
-    private static TextBlock Heading(string text) => new()
+    private string? BrowseForFolder(string initialDirectory, string title)
     {
-        Text = text,
-        FontSize = 22,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = Brush("#F2F3F6")
-    };
+        var currentDirectory = Directory.Exists(initialDirectory)
+            ? Path.GetFullPath(initialDirectory)
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dialog = new Window
+        {
+            Title = title,
+            Owner = this,
+            Width = 560,
+            Height = 400,
+            MinWidth = 440,
+            MinHeight = 300,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = ThemeBrush("Bg"),
+            Foreground = ThemeBrush("Text"),
+            FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+            FontSize = 12,
+            ResizeMode = ResizeMode.CanResize
+        };
+        var layout = new DockPanel { Margin = new Thickness(14) };
+        var pathText = new TextBox
+        {
+            IsReadOnly = true,
+            Text = currentDirectory,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        DockPanel.SetDock(pathText, Dock.Top);
+        layout.Children.Add(pathText);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        string? chosenFolder = null;
+        var chooseButton = MakeButton("Choose this folder");
+        chooseButton.Style = (Style)Application.Current.FindResource("PrimaryButton");
+        chooseButton.Click += (_, _) =>
+        {
+            chosenFolder = currentDirectory;
+            dialog.DialogResult = true;
+        };
+        var cancelButton = MakeButton("Cancel");
+        cancelButton.Margin = new Thickness(8, 0, 0, 0);
+        cancelButton.Click += (_, _) => dialog.DialogResult = false;
+        buttons.Children.Add(chooseButton);
+        buttons.Children.Add(cancelButton);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        layout.Children.Add(buttons);
+
+        var entries = new ListBox
+        {
+            Background = ThemeBrush("Surface"),
+            BorderBrush = ThemeBrush("Border"),
+            Foreground = ThemeBrush("Text")
+        };
+        var openFolderButton = MakeButton("Open folder");
+        openFolderButton.IsEnabled = false;
+        openFolderButton.Margin = new Thickness(0, 0, 8, 0);
+        openFolderButton.Click += (_, _) => NavigateToSelectedFolder();
+        entries.SelectionChanged += (_, _) =>
+            openFolderButton.IsEnabled = entries.SelectedItem is ListBoxItem { Tag: FolderEntry { IsDirectory: true } };
+        entries.MouseDoubleClick += (_, _) => NavigateToSelectedFolder();
+        buttons.Children.Insert(0, openFolderButton);
+        layout.Children.Add(entries);
+        dialog.Content = layout;
+
+        void NavigateToSelectedFolder()
+        {
+            if (entries.SelectedItem is ListBoxItem { Tag: FolderEntry { IsDirectory: true } entry })
+            {
+                currentDirectory = entry.Path;
+                LoadEntries();
+            }
+        }
+
+        void LoadEntries()
+        {
+            pathText.Text = currentDirectory;
+            entries.Items.Clear();
+            var parent = Directory.GetParent(currentDirectory)?.FullName;
+            if (parent is not null)
+            {
+                entries.Items.Add(new ListBoxItem
+                {
+                    Content = "↑  ..",
+                    Tag = new FolderEntry("..", parent, true),
+                    Padding = new Thickness(8, 4, 8, 4)
+                });
+            }
+
+            try
+            {
+                var children = Directory.EnumerateDirectories(currentDirectory)
+                    .Select(path => new FolderEntry(Path.GetFileName(path), path, true))
+                    .Concat(Directory.EnumerateFiles(currentDirectory)
+                        .Select(path => new FolderEntry(Path.GetFileName(path), path, false)))
+                    .OrderByDescending(entry => entry.IsDirectory)
+                    .ThenBy(entry => entry.Name, StringComparer.CurrentCultureIgnoreCase);
+                foreach (var entry in children)
+                {
+                    entries.Items.Add(new ListBoxItem
+                    {
+                        Content = entry.Name,
+                        Tag = entry,
+                        IsEnabled = entry.IsDirectory,
+                        Padding = new Thickness(8, 4, 8, 4)
+                    });
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(dialog, $"Could not list this folder: {exception.Message}", title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        LoadEntries();
+        return dialog.ShowDialog() == true ? chosenFolder : null;
+    }
 
     private static TextBlock Paragraph(string text) => new()
     {
         Text = text,
-        FontSize = 13,
-        Foreground = Brush("#9DA3AF"),
+        FontSize = 12,
+        Foreground = ThemeBrush("Muted"),
         TextWrapping = TextWrapping.Wrap,
         Margin = new Thickness(0, 6, 0, 0)
     };
 
-    private static Button MakeButton(string text, bool primary)
+    private static Button MakeButton(string text, bool primary = false)
     {
         var button = new Button
         {
             Content = text,
-            Foreground = Brush("#F0F1F4"),
-            Background = Brush(primary ? "#556CE0" : "#252830"),
-            BorderBrush = Brush(primary ? "#6579E9" : "#373B45"),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 8, 14, 8),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Padding = new Thickness(10, 0, 10, 0)
         };
+        if (primary)
+            button.Style = (Style)Application.Current.FindResource("PrimaryButton");
         return button;
     }
 
     private static TextBox MakeTextBox(string text) => new()
     {
         Text = text,
-        Foreground = Brush("#ECEEF3"),
-        Background = Brush("#202329"),
-        BorderBrush = Brush("#393D47"),
-        BorderThickness = new Thickness(1),
-        Padding = new Thickness(10, 7, 10, 7),
-        VerticalContentAlignment = VerticalAlignment.Center
+        Height = 32
     };
 
     private static UIElement MakeExtensionInput(string text, Action<string> onTextChanged)
@@ -682,7 +716,7 @@ public partial class MainWindow : Window
         var placeholder = new TextBlock
         {
             Text = "e.g. .exe",
-            Foreground = Brush("#737987"),
+            Foreground = ThemeBrush("Muted"),
             Margin = new Thickness(11, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false
@@ -699,5 +733,14 @@ public partial class MainWindow : Window
         return container;
     }
 
-    private static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color)!);
+    private void ApplyWatchButtonStyle()
+    {
+        if (_watchButton is null)
+            return;
+        _watchButton.Style = (Style)Application.Current.FindResource(
+            _watcher.IsWatching ? "DangerButton" : "PrimaryButton");
+    }
+
+    private static SolidColorBrush ThemeBrush(string key) =>
+        (SolidColorBrush)Application.Current.FindResource(key);
 }

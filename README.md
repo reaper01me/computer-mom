@@ -31,10 +31,10 @@ dotnet run --project ComputerMom.Tests\ComputerMom.Tests.csproj
 Publish a self-contained, single-file Windows x64 executable:
 
 ```powershell
-dotnet publish ComputerMom.App\ComputerMom.App.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts\windows-x64-v2
+dotnet publish ComputerMom.App\ComputerMom.App.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts\windows-x64-v3
 ```
 
-The executable is written to `artifacts\windows-x64-v2\ComputerMom.exe`.
+The executable is written to `artifacts\windows-x64-v3\ComputerMom.exe`.
 This published executable is self-contained and does not require the .NET runtime to be installed.
 
 ## Local data and safety
