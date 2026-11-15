@@ -2,8 +2,15 @@ namespace ComputerMom.Core;
 
 public sealed class AppSettings
 {
-    public string WatchFolder { get; set; } = string.Empty;
+    public WatchScope WatchScope { get; set; } = WatchScope.Everywhere;
+    public string SortFolder { get; set; } = string.Empty;
     public bool LaunchOnStartup { get; set; }
+}
+
+public enum WatchScope
+{
+    Everywhere,
+    SortSomewhere
 }
 
 public sealed class FileRule

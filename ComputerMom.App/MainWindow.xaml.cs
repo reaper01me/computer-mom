@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private TextBlock? _statusText;
     private StackPanel? _historyPanel;
     private ContentControl? _pageContent;
+    private Button? _watchButton;
     private bool _busy;
 
     public MainWindow()
@@ -41,8 +42,8 @@ public partial class MainWindow : Window
 
     private void BuildShell()
     {
-        var shell = new DockPanel { Margin = new Thickness(30, 24, 30, 22) };
-        var header = new Grid { Margin = new Thickness(0, 0, 0, 24) };
+        var shell = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
+        var header = new Grid { Margin = new Thickness(0, 0, 0, 14) };
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -50,7 +51,7 @@ public partial class MainWindow : Window
         brand.Children.Add(new TextBlock
         {
             Text = "Computer Mom",
-            FontSize = 25,
+            FontSize = 22,
             FontWeight = FontWeights.SemiBold,
             Foreground = Brush("#F2F3F6")
         });
@@ -90,7 +91,83 @@ public partial class MainWindow : Window
             return;
         var body = new StackPanel();
         body.Children.Add(Heading("File rules"));
-        body.Children.Add(Paragraph("Choose where files go. Nothing moves until you start watching."));
+        body.Children.Add(Paragraph("Only new files are considered. Nothing moves until you start watching."));
+
+        var scopePanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var scopeBrowseButton = MakeButton("Browse…", false);
+        var everywhereRadio = new RadioButton
+        {
+            Content = "Watch new files everywhere",
+            GroupName = "WatchScope",
+            IsChecked = _settings.WatchScope == WatchScope.Everywhere,
+            Foreground = Brush("#ECEEF3"),
+            Margin = new Thickness(0, 3, 0, 3)
+        };
+        everywhereRadio.Checked += (_, _) =>
+        {
+            scopeBrowseButton.IsEnabled = false;
+            SetWatchScope(WatchScope.Everywhere);
+        };
+        scopePanel.Children.Add(everywhereRadio);
+
+        var somewhereRow = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        somewhereRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        somewhereRow.ColumnDefinitions.Add(new ColumnDefinition());
+        somewhereRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var somewhereRadio = new RadioButton
+        {
+            Content = "Sort somewhere",
+            GroupName = "WatchScope",
+            IsChecked = _settings.WatchScope == WatchScope.SortSomewhere,
+            Foreground = Brush("#ECEEF3"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        somewhereRadio.Checked += (_, _) =>
+        {
+            scopeBrowseButton.IsEnabled = true;
+            SetWatchScope(WatchScope.SortSomewhere);
+        };
+        somewhereRow.Children.Add(somewhereRadio);
+        var scopePath = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(_settings.SortFolder) ? "Choose a folder…" : _settings.SortFolder,
+            Foreground = Brush("#9DA3AF"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 10, 0)
+        };
+        Grid.SetColumn(scopePath, 1);
+        somewhereRow.Children.Add(scopePath);
+        scopeBrowseButton.IsEnabled = _settings.WatchScope == WatchScope.SortSomewhere;
+        scopeBrowseButton.Click += (_, _) =>
+        {
+            var dialog = new OpenFolderDialog
+            {
+                Title = "Choose a folder to sort",
+                Multiselect = false,
+                InitialDirectory = Directory.Exists(_settings.SortFolder)
+                    ? _settings.SortFolder
+                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            };
+            if (dialog.ShowDialog(this) == true)
+            {
+                var folderChanged = !string.Equals(
+                    _settings.SortFolder,
+                    dialog.FolderName,
+                    StringComparison.OrdinalIgnoreCase);
+                _settings.SortFolder = dialog.FolderName;
+                scopePath.Text = dialog.FolderName;
+                somewhereRadio.IsChecked = true;
+                if (folderChanged)
+                    StopWatcherForConfigurationChange();
+                SaveSettings();
+            }
+        };
+        Grid.SetColumn(scopeBrowseButton, 2);
+        somewhereRow.Children.Add(scopeBrowseButton);
+        scopePanel.Children.Add(somewhereRow);
+        scopePanel.Children.Add(Paragraph("Existing files are never scanned. Windows and application folders are protected."));
+        body.Children.Add(scopePanel);
 
         var actionBar = new StackPanel
         {
@@ -98,6 +175,7 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 16, 0, 20)
         };
         var watchButton = MakeButton(_watcher.IsWatching ? "Stop Watching" : "Start Watching", true);
+        _watchButton = watchButton;
         watchButton.Click += (_, _) => ToggleWatching(watchButton);
         var undoButton = MakeButton("Undo Last Action", false);
         undoButton.Margin = new Thickness(10, 0, 0, 0);
@@ -126,7 +204,7 @@ public partial class MainWindow : Window
 
         _statusText = new TextBlock
         {
-            Text = _watcher.IsWatching ? $"Watching {_settings.WatchFolder}" : "Watching is stopped.",
+            Text = CurrentWatchStatus(),
             Foreground = Brush("#AAB1BD"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 16, 0, 0)
@@ -158,47 +236,7 @@ public partial class MainWindow : Window
             return;
         var body = new StackPanel { MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
         body.Children.Add(Heading("Settings"));
-        body.Children.Add(Paragraph("Choose the folder to monitor and whether Computer Mom opens when you sign in."));
-
-        body.Children.Add(new TextBlock
-        {
-            Text = "Watch folder",
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 24, 0, 8)
-        });
-        var folderRow = new Grid();
-        folderRow.ColumnDefinitions.Add(new ColumnDefinition());
-        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var folderText = MakeTextBox(_settings.WatchFolder);
-        folderText.TextChanged += (_, _) =>
-        {
-            var stoppedWatching = _watcher.IsWatching;
-            if (stoppedWatching)
-                _watcher.Stop();
-            _settings.WatchFolder = folderText.Text.Trim();
-            SaveSettings();
-            if (stoppedWatching)
-                SetStatus("The watch folder changed, so watching stopped. Start it again from the Dashboard.");
-        };
-        folderRow.Children.Add(folderText);
-        var browseButton = MakeButton("Browse…", false);
-        browseButton.Margin = new Thickness(10, 0, 0, 0);
-        browseButton.Click += (_, _) =>
-        {
-            var dialog = new OpenFolderDialog
-            {
-                Title = "Choose the folder Computer Mom should watch",
-                Multiselect = false,
-                InitialDirectory = Directory.Exists(_settings.WatchFolder)
-                    ? _settings.WatchFolder
-                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            };
-            if (dialog.ShowDialog(this) == true)
-                folderText.Text = dialog.FolderName;
-        };
-        Grid.SetColumn(browseButton, 1);
-        folderRow.Children.Add(browseButton);
-        body.Children.Add(folderRow);
+        body.Children.Add(Paragraph("Computer Mom runs only when you open it. Watching never starts automatically."));
 
         var startupToggle = new CheckBox
         {
@@ -219,7 +257,7 @@ public partial class MainWindow : Window
     {
         var grid = MakeRuleGrid();
         AddRuleColumnDefinitions(grid);
-        var labels = new[] { "EXTENSION", "DESTINATION FOLDER", "", "" };
+        var labels = new[] { "FILE TYPE", "DESTINATION FOLDER", "", "", "" };
         for (var index = 0; index < labels.Length; index++)
         {
             var label = new TextBlock
@@ -240,15 +278,13 @@ public partial class MainWindow : Window
     {
         var grid = MakeRuleGrid();
         AddRuleColumnDefinitions(grid);
-        var extension = MakeTextBox(rule.Extension);
-        extension.ToolTip = "For example: .pdf";
-        extension.TextChanged += (_, _) =>
+        var extensionInput = MakeExtensionInput(rule.Extension, value =>
         {
-            rule.Extension = extension.Text.Trim();
+            rule.Extension = value.Trim();
             SaveRules();
-        };
-        Grid.SetColumn(extension, 0);
-        grid.Children.Add(extension);
+        });
+        Grid.SetColumn(extensionInput, 0);
+        grid.Children.Add(extensionInput);
 
         var destination = MakeTextBox(rule.DestinationFolder);
         destination.AllowDrop = true;
@@ -279,6 +315,28 @@ public partial class MainWindow : Window
         Grid.SetColumn(destination, 1);
         grid.Children.Add(destination);
 
+        var destinationBrowseButton = MakeButton("Browse…", false);
+        destinationBrowseButton.Margin = new Thickness(6, 0, 6, 0);
+        destinationBrowseButton.Click += (_, _) =>
+        {
+            var dialog = new OpenFolderDialog
+            {
+                Title = "Choose the destination folder",
+                Multiselect = false,
+                InitialDirectory = Directory.Exists(rule.DestinationFolder)
+                    ? rule.DestinationFolder
+                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            };
+            if (dialog.ShowDialog(this) == true)
+            {
+                destination.Text = dialog.FolderName;
+                rule.DestinationFolder = dialog.FolderName;
+                SaveRules();
+            }
+        };
+        Grid.SetColumn(destinationBrowseButton, 2);
+        grid.Children.Add(destinationBrowseButton);
+
         var menuButton = MakeButton("⋯", false);
         menuButton.FontSize = 20;
         menuButton.Padding = new Thickness(8, 0, 8, 0);
@@ -305,7 +363,7 @@ public partial class MainWindow : Window
             menuButton.ContextMenu!.PlacementTarget = menuButton;
             menuButton.ContextMenu.IsOpen = true;
         };
-        Grid.SetColumn(menuButton, 2);
+        Grid.SetColumn(menuButton, 3);
         grid.Children.Add(menuButton);
 
         var deleteButton = MakeButton("×", false);
@@ -317,7 +375,7 @@ public partial class MainWindow : Window
             rows.Children.Remove(grid);
             SaveRules();
         };
-        Grid.SetColumn(deleteButton, 3);
+        Grid.SetColumn(deleteButton, 4);
         grid.Children.Add(deleteButton);
         return grid;
     }
@@ -330,8 +388,9 @@ public partial class MainWindow : Window
 
     private static void AddRuleColumnDefinitions(Grid grid)
     {
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
     }
@@ -356,11 +415,13 @@ public partial class MainWindow : Window
         try
         {
             ValidateRules();
-            if (string.IsNullOrWhiteSpace(_settings.WatchFolder) || !Directory.Exists(_settings.WatchFolder))
-                throw new DirectoryNotFoundException("Choose an existing watch folder in Settings before starting.");
-            _watcher.Start(_settings.WatchFolder);
+            UpdateExcludedDirectories();
+            if (_settings.WatchScope == WatchScope.Everywhere)
+                _watcher.StartEverywhere();
+            else
+                _watcher.StartSomewhere(_settings.SortFolder);
             button.Content = "Stop Watching";
-            SetStatus($"Watching {_settings.WatchFolder}");
+            SetStatus(CurrentWatchStatus());
         }
         catch (Exception exception)
         {
@@ -415,6 +476,7 @@ public partial class MainWindow : Window
         try
         {
             _store.SaveRules(_rules);
+            UpdateExcludedDirectories();
             SetStatus("Rules saved.");
         }
         catch (Exception exception)
@@ -434,6 +496,51 @@ public partial class MainWindow : Window
         {
             SetStatus($"Could not save settings: {exception.Message}", true);
         }
+    }
+
+    private void SetWatchScope(WatchScope scope)
+    {
+        if (_settings.WatchScope == scope)
+            return;
+        _settings.WatchScope = scope;
+        if (_watcher.IsWatching)
+            StopWatcherForConfigurationChange();
+        SaveSettings();
+    }
+
+    private void StopWatcherForConfigurationChange()
+    {
+        _watcher.Stop();
+        if (_watchButton is not null)
+            _watchButton.Content = "Start Watching";
+        SetStatus("Watch settings changed. Press Start Watching to apply them.");
+    }
+
+    private void UpdateExcludedDirectories()
+    {
+        var excluded = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        }.Where(path => !string.IsNullOrWhiteSpace(path))
+            .Concat(_rules.Select(rule => rule.DestinationFolder))
+            .ToArray();
+        _watcher.SetExcludedDirectories(excluded);
+    }
+
+    private string CurrentWatchStatus()
+    {
+        if (!_watcher.IsWatching)
+            return "Watching is stopped.";
+        return _settings.WatchScope == WatchScope.Everywhere
+            ? "Watching for new files on connected local drives."
+            : $"Watching for new files in {_settings.SortFolder}";
     }
 
     private void UpdateStartupSetting(bool enabled)
@@ -567,6 +674,30 @@ public partial class MainWindow : Window
         Padding = new Thickness(10, 7, 10, 7),
         VerticalContentAlignment = VerticalAlignment.Center
     };
+
+    private static UIElement MakeExtensionInput(string text, Action<string> onTextChanged)
+    {
+        var box = MakeTextBox(text);
+        box.ToolTip = "For example: .exe";
+        var placeholder = new TextBlock
+        {
+            Text = "e.g. .exe",
+            Foreground = Brush("#737987"),
+            Margin = new Thickness(11, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+        placeholder.Visibility = string.IsNullOrEmpty(text) ? Visibility.Visible : Visibility.Collapsed;
+        box.TextChanged += (_, _) =>
+        {
+            placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
+            onTextChanged(box.Text);
+        };
+        var container = new Grid();
+        container.Children.Add(box);
+        container.Children.Add(placeholder);
+        return container;
+    }
 
     private static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color)!);
 }

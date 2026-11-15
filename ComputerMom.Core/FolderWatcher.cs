@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 
 namespace ComputerMom.Core;
 
@@ -9,7 +10,8 @@ public sealed class FolderWatcher : IDisposable
     private readonly Action<string> _reportError;
     private readonly Action _reportChange;
     private readonly ConcurrentDictionary<string, byte> _inFlight = new(StringComparer.OrdinalIgnoreCase);
-    private FileSystemWatcher? _watcher;
+    private readonly List<FileSystemWatcher> _watchers = [];
+    private volatile string[] _excludedDirectories = [];
 
     public FolderWatcher(
         FileOrganizer organizer,
@@ -23,49 +25,92 @@ public sealed class FolderWatcher : IDisposable
         _reportChange = reportChange;
     }
 
-    public bool IsWatching => _watcher is not null;
+    public bool IsWatching => _watchers.Count > 0;
 
-    public void Start(string folder)
+    public void StartSomewhere(string folder)
     {
-        if (_watcher is not null)
+        if (IsWatching)
             throw new InvalidOperationException("The watcher is already running.");
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
-            throw new DirectoryNotFoundException($"Select an existing watch folder before starting: {folder}");
+            throw new DirectoryNotFoundException($"Select an existing folder before starting: {folder}");
 
-        var watcher = new FileSystemWatcher(folder)
+        StartWatchers([Path.GetFullPath(folder)], includeSubdirectories: true);
+    }
+
+    public void StartEverywhere(IEnumerable<string>? roots = null)
+    {
+        if (IsWatching)
+            throw new InvalidOperationException("The watcher is already running.");
+        var watchRoots = (roots ?? DriveInfo.GetDrives()
+                .Where(drive => drive.IsReady &&
+                                drive.DriveType is DriveType.Fixed or DriveType.Removable)
+                .Select(drive => drive.RootDirectory.FullName))
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(Directory.Exists)
+            .ToArray();
+        if (watchRoots.Length == 0)
+            throw new IOException("No ready local drives are available to watch.");
+        StartWatchers(watchRoots, includeSubdirectories: true);
+    }
+
+    public void SetExcludedDirectories(IEnumerable<string> directories)
+    {
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var directory in directories.Where(Directory.Exists))
         {
-            IncludeSubdirectories = false,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
-            Filter = "*",
-            EnableRaisingEvents = false
-        };
-        watcher.Created += OnCreated;
-        watcher.Changed += OnCreated;
-        watcher.Renamed += OnRenamed;
-        watcher.Error += OnError;
-        watcher.EnableRaisingEvents = true;
-        _watcher = watcher;
+            var fullPath = Path.GetFullPath(directory);
+            if (string.Equals(fullPath, Path.GetPathRoot(fullPath), StringComparison.OrdinalIgnoreCase))
+                continue;
+            excluded.Add(fullPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
+        }
+        _excludedDirectories = excluded.ToArray();
+    }
+
+    private void StartWatchers(IEnumerable<string> roots, bool includeSubdirectories)
+    {
+        try
+        {
+            foreach (var root in roots)
+            {
+                var watcher = new FileSystemWatcher(root)
+                {
+                    IncludeSubdirectories = includeSubdirectories,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
+                    Filter = "*",
+                    InternalBufferSize = 64 * 1024,
+                    EnableRaisingEvents = false
+                };
+                watcher.Created += OnCreated;
+                watcher.Error += OnError;
+                _watchers.Add(watcher);
+            }
+
+            foreach (var watcher in _watchers)
+                watcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            Stop();
+            throw;
+        }
     }
 
     public void Stop()
     {
-        var watcher = _watcher;
-        _watcher = null;
-        if (watcher is null)
-            return;
-        watcher.EnableRaisingEvents = false;
-        watcher.Created -= OnCreated;
-        watcher.Changed -= OnCreated;
-        watcher.Renamed -= OnRenamed;
-        watcher.Error -= OnError;
-        watcher.Dispose();
+        foreach (var watcher in _watchers)
+        {
+            watcher.EnableRaisingEvents = false;
+            watcher.Created -= OnCreated;
+            watcher.Error -= OnError;
+            watcher.Dispose();
+        }
+        _watchers.Clear();
     }
 
     public void Dispose() => Stop();
 
     private void OnCreated(object sender, FileSystemEventArgs e) => Queue(e.FullPath);
-    private void OnRenamed(object sender, RenamedEventArgs e) => Queue(e.FullPath);
-
     private void OnError(object sender, ErrorEventArgs e)
     {
         _reportError($"The watch-folder monitor may have missed file events. Stop and restart watching to retry. {e.GetException().Message}");
@@ -75,6 +120,7 @@ public sealed class FolderWatcher : IDisposable
     {
         if (Directory.Exists(path) ||
             Path.GetFileName(path).StartsWith(".computermom-", StringComparison.OrdinalIgnoreCase) ||
+            _excludedDirectories.Any(directory => path.StartsWith(directory, StringComparison.OrdinalIgnoreCase)) ||
             !_inFlight.TryAdd(path, 0))
             return;
         _ = ProcessAsync(path);
@@ -84,13 +130,12 @@ public sealed class FolderWatcher : IDisposable
     {
         try
         {
-            if (!await WaitForStableFileAsync(path))
-                return;
             var extension = Path.GetExtension(path);
             var rule = _getRules().FirstOrDefault(candidate =>
                 string.Equals(FileOrganizer.NormalizeExtension(candidate.Extension), extension, StringComparison.OrdinalIgnoreCase));
-            if (rule is not null)
-                await _organizer.MoveAsync(path, rule);
+            if (rule is null || !await WaitForStableFileAsync(path))
+                return;
+            await _organizer.MoveAsync(path, rule);
             _reportChange();
         }
         catch (FileNotFoundException)

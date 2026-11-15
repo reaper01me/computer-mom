@@ -135,7 +135,8 @@ public sealed class LocalStateStore
 
     private static AppSettings Clone(AppSettings value) => new()
     {
-        WatchFolder = value.WatchFolder,
+        WatchScope = value.WatchScope,
+        SortFolder = value.SortFolder,
         LaunchOnStartup = value.LaunchOnStartup
     };
 

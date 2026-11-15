@@ -6,7 +6,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("skip collision leaves both files unchanged", SkipCollisionAsync),
     ("repeated undo reverses moves in order", MultipleUndoAsync),
     ("rules and settings survive reopening local store", StorePersistenceAsync),
-    ("watcher starts only after explicit request", WatcherOptInAsync),
+    ("watcher processes only newly created files in its selected scope", WatcherOptInAsync),
+    ("sort somewhere watches the selected folder and its subfolders", SortSomewhereWatcherAsync),
     ("invalid destination never removes source", InvalidDestinationAsync)
 };
 
@@ -92,14 +93,21 @@ static Task StorePersistenceAsync()
 {
     using var workspace = new TestWorkspace();
     var store = workspace.CreateStore();
-    store.SaveSettings(new AppSettings { WatchFolder = workspace.Watch, LaunchOnStartup = true });
+    Assert(store.GetSettings().WatchScope == WatchScope.Everywhere, "The default watch scope should include new files everywhere.");
+    store.SaveSettings(new AppSettings
+    {
+        WatchScope = WatchScope.SortSomewhere,
+        SortFolder = workspace.Watch,
+        LaunchOnStartup = true
+    });
     store.SaveRules([workspace.Rule(".jpg")]);
     var source = workspace.Write("watch\\image.jpg", "image");
     var action = new FileAction { SourcePath = source, DestinationPath = Path.Combine(workspace.Sorted, "image.jpg"), Status = "Skipped" };
     store.AddAction(action);
 
     var reopened = workspace.CreateStore();
-    Assert(reopened.GetSettings().WatchFolder == workspace.Watch, "Watch folder should be durable.");
+    Assert(reopened.GetSettings().WatchScope == WatchScope.SortSomewhere, "Watch scope should be durable.");
+    Assert(reopened.GetSettings().SortFolder == workspace.Watch, "Sort folder should be durable.");
     Assert(reopened.GetSettings().LaunchOnStartup, "Startup preference should be durable.");
     Assert(reopened.GetRules().Single().Extension == ".jpg", "Rules should be durable.");
     Assert(reopened.GetHistory().Single().Id == action.Id, "Action history should be durable.");
@@ -120,9 +128,16 @@ static async Task WatcherOptInAsync()
     await Task.Delay(350);
     Assert(File.Exists(beforeStart), "Files must remain untouched until the watcher is explicitly started.");
 
-    watcher.Start(workspace.Watch);
+    watcher.StartEverywhere([workspace.Watch]);
     Assert(watcher.IsWatching, "The watcher should start only when requested.");
-    workspace.Write("watch\\after-start.txt", "after start");
+    var renamedExisting = Path.Combine(workspace.Watch, "renamed-existing.txt");
+    File.AppendAllText(beforeStart, " updated");
+    File.Move(beforeStart, renamedExisting);
+    await Task.Delay(350);
+    Assert(File.Exists(renamedExisting), "Existing or renamed files must not be sorted.");
+    Assert(!File.Exists(Path.Combine(workspace.Sorted, "renamed-existing.txt")), "Only newly created files should be considered.");
+
+    workspace.Write("watch\\nested\\after-start.txt", "after start");
     var watchedDestination = Path.Combine(workspace.Sorted, "after-start.txt");
     for (var attempt = 0; attempt < 40 && !File.Exists(watchedDestination); attempt++)
         await Task.Delay(125);
@@ -134,6 +149,25 @@ static async Task WatcherOptInAsync()
     await Task.Delay(350);
     Assert(File.Exists(afterStop), "Files must remain untouched after the watcher stops.");
     Assert(errors.Count == 0, $"The watcher should not report an error: {string.Join("; ", errors)}");
+}
+
+static async Task SortSomewhereWatcherAsync()
+{
+    using var workspace = new TestWorkspace();
+    var errors = new List<string>();
+    var watcher = new FolderWatcher(
+        new FileOrganizer(workspace.CreateStore()),
+        () => [workspace.Rule(".txt")],
+        errors.Add,
+        () => { });
+    watcher.StartSomewhere(workspace.Watch);
+    workspace.Write("watch\\nested\\selected.txt", "selected");
+    var destination = Path.Combine(workspace.Sorted, "selected.txt");
+    for (var attempt = 0; attempt < 40 && !File.Exists(destination); attempt++)
+        await Task.Delay(125);
+    Assert(File.Exists(destination), "The selected folder's subfolders should also be watched.");
+    watcher.Stop();
+    Assert(errors.Count == 0, $"The scoped watcher should not report an error: {string.Join("; ", errors)}");
 }
 
 static async Task InvalidDestinationAsync()

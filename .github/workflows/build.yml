@@ -23,10 +23,10 @@ jobs:
         run: dotnet run --project ComputerMom.Tests\ComputerMom.Tests.csproj --configuration Release
 
       - name: Publish self-contained Windows executable
-        run: dotnet publish ComputerMom.App\ComputerMom.App.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts\windows-x64
+        run: dotnet publish ComputerMom.App\ComputerMom.App.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts\windows-x64-v2
 
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
           name: ComputerMom-windows-x64
-          path: artifacts\windows-x64\ComputerMom.exe
+          path: artifacts\windows-x64-v2\ComputerMom.exe
